@@ -1476,6 +1476,289 @@ class EuclideanCechPersistence(BaseEstimator, TransformerMixin, PlotterMixin):
             )
 
 
+class SteenrodPersistence(BaseEstimator, TransformerMixin, PlotterMixin):
+    """:ref:`Persistence diagrams <persistence_diagram>` and Sq^k
+    :ref:`Steenrod barcodes <steenrod_persistence>` from Vietoris–Rips
+    filtrations or pre-built simplex trees.
+
+    For each input, two persistence diagrams are computed over
+    :math:`\\mathbb{F}_2`:
+
+    - The **ordinary** cohomology barcode, identical to what
+      :class:`VietorisRipsPersistence` produces with ``coeff=2``.
+    - The **Steenrod barcode** of the cohomology operation
+      :math:`\\mathrm{Sq}^k : H^n(X;\\mathbb{F}_2) \\to H^{n+k}(X;\\mathbb{F}_2)`,
+      which captures finer topological structure beyond Betti numbers.
+
+    Both are returned as arrays of triples ``[b, d, q]`` in the same format
+    as all other persistence transformers in giotto-tda, and are therefore
+    compatible with all downstream featurizers
+    (:class:`~gtda.diagrams.PersistenceImage`,
+    :class:`~gtda.diagrams.BettiCurve`, etc.).
+
+    **Important note**:
+
+        - Both arrays contain padding triples ``[v, v, q]`` (birth equals
+          death) which carry no information. See :meth:`transform` for
+          details.
+
+    Parameters
+    ----------
+    k : int, optional, default: ``1``
+        Index of the Steenrod square :math:`\\mathrm{Sq}^k`. Must be
+        positive. ``k=1`` detects non-orientability (e.g. :math:`\\mathbb{R}P^2`);
+        ``k=2`` detects the non-trivial cup product in :math:`\\mathbb{C}P^2`.
+
+    metric : str or callable, optional, default: ``"euclidean"``
+        Controls the input mode:
+
+        - Any distance metric accepted by
+          :func:`scipy.spatial.distance.pdist` or
+          :obj:`sklearn.pairwise.PAIRWISE_DISTANCE_FUNCTIONS` (e.g.
+          ``"euclidean"``, ``"manhattan"``): input is treated as a
+          collection of point clouds and distances are computed
+          accordingly.
+        - ``"precomputed"``: input is treated as a collection of
+          pairwise distance matrices.
+        - ``"precomputed_simplex_tree"``: input is treated as a
+          collection of :class:`gudhi.SimplexTree` objects with
+          filtration values already set. In this mode `max_edge_length`
+          is ignored and the filtration is used as-is.
+
+    homology_dimensions : list or tuple, optional, default: ``(0, 1, 2)``
+        Cohomological degrees in which to return bars. Both the ordinary
+        and Steenrod barcodes are filtered to these dimensions.
+
+    max_edge_length : float, optional, default: ``numpy.inf``
+        Maximum Vietoris–Rips filtration parameter. Ignored when
+        ``metric="precomputed_simplex_tree"``.
+
+    infinity_values : float or None, optional, default: ``None``
+        Death value assigned to essential (never-dying) bars. ``None``
+        means: use `max_edge_length` for point cloud / distance matrix
+        inputs, or ``numpy.inf`` for simplex tree inputs.
+
+    reduced_homology : bool, optional, default: ``True``
+        If ``True``, the earliest-born bar in degree 0 with infinite
+        death is dropped from the ordinary diagram of each sample.
+
+    n_jobs : int or None, optional, default: ``None``
+        Number of parallel jobs. ``None`` means 1; ``-1`` uses all
+        processors.
+
+    Attributes
+    ----------
+    infinity_values_ : float
+        Effective death value for essential bars. Set in :meth:`fit`.
+
+    See also
+    --------
+    VietorisRipsPersistence, SparseRipsPersistence, EuclideanCechPersistence
+
+    Notes
+    -----
+    `GUDHI <https://gudhi.inria.fr/>`_ is used as the backend. The
+    method :meth:`gudhi.SimplexTree.compute_steenrod_barcodes` implements
+    the algorithm of Lupo, Medina-Mardones and Tauzin (J. Appl. Comput.
+    Topol., 2022) using the cup-i formulas of Medina-Mardones (Comput.
+    Geom., 2023). Requires ``gudhi >= 3.13.0``.
+
+    References
+    ----------
+    .. [1] U. Lupo, A. M. Medina-Mardones and G. Tauzin, "Persistence
+           Steenrod modules", *J. Appl. Comput. Topol.*, 2022;
+           `DOI: 10.1007/s41468-022-00093-7
+           <https://doi.org/10.1007/s41468-022-00093-7>`_.
+
+    .. [2] A. M. Medina-Mardones, "New formulas for cup-i products and
+           fast computation of Steenrod squares", *Comput. Geom.*, 2023;
+           `DOI: 10.1016/j.comgeo.2023.101999
+           <https://doi.org/10.1016/j.comgeo.2023.101999>`_.
+
+    """
+
+    _hyperparameters = {
+        "k": {"type": int, "in": Interval(1, np.inf, closed="left")},
+        "metric": {"type": (str, Callable)},
+        "homology_dimensions": {
+            "type": (list, tuple),
+            "of": {"type": int, "in": Interval(0, np.inf, closed="left")}
+            },
+        "max_edge_length": {"type": Real},
+        "infinity_values": {"type": (Real, type(None))},
+        "reduced_homology": {"type": bool},
+        }
+
+    def __init__(self, k=1, metric="euclidean", homology_dimensions=(0, 1, 2),
+                 max_edge_length=np.inf, infinity_values=None,
+                 reduced_homology=True, n_jobs=None):
+        self.k = k
+        self.metric = metric
+        self.homology_dimensions = homology_dimensions
+        self.max_edge_length = max_edge_length
+        self.infinity_values = infinity_values
+        self.reduced_homology = reduced_homology
+        self.n_jobs = n_jobs
+
+    def _compute(self, X):
+        """Compute ordinary and Steenrod barcodes for one sample."""
+        if self._is_simplex_tree:
+            st = X
+        else:
+            from gudhi import RipsComplex
+            if self._is_precomputed:
+                rips = RipsComplex(
+                    distance_matrix=X,
+                    max_edge_length=self.max_edge_length
+                    )
+            else:
+                rips = RipsComplex(
+                    points=X,
+                    max_edge_length=self.max_edge_length
+                    )
+            st = rips.create_simplex_tree(
+                max_dimension=self._max_homology_dimension + 1
+                )
+
+        ordinary, steenrod = st.compute_steenrod_barcodes(
+            k=self.k, absolute=True
+            )
+
+        # Convert to the gudhi format expected by _postprocess_diagrams:
+        # a list of (dim, (birth, death)) pairs.
+        def _to_gudhi_fmt(barcode):
+            return [(d, bar) for d, bars in enumerate(barcode)
+                    for bar in bars]
+
+        return _to_gudhi_fmt(ordinary), _to_gudhi_fmt(steenrod)
+
+    def fit(self, X, y=None):
+        """Validate parameters and inputs. Then return the estimator.
+
+        This method is here to implement the usual scikit-learn API and
+        hence work in pipelines.
+
+        Parameters
+        ----------
+        X : ndarray, list of length n_samples, or list of \
+                :class:`gudhi.SimplexTree`
+            Input data. When ``metric`` is ``"precomputed_simplex_tree"``,
+            must be a list of :class:`gudhi.SimplexTree` objects with
+            filtration values already assigned. Otherwise, a collection of
+            point clouds or distance matrices as described in
+            :class:`VietorisRipsPersistence`.
+
+        y : None
+            There is no need for a target in a transformer, yet the
+            pipeline API requires this parameter.
+
+        Returns
+        -------
+        self : object
+
+        """
+        validate_params(
+            self.get_params(), self._hyperparameters, exclude=["n_jobs"])
+
+        self._is_simplex_tree = self.metric == "precomputed_simplex_tree"
+        self._is_precomputed = self.metric == "precomputed"
+
+        if not self._is_simplex_tree:
+            check_point_clouds(X, accept_sparse=False,
+                               distance_matrices=self._is_precomputed)
+
+        if self.infinity_values is not None:
+            self.infinity_values_ = self.infinity_values
+        elif self._is_simplex_tree:
+            self.infinity_values_ = np.inf
+        else:
+            self.infinity_values_ = self.max_edge_length
+
+        self._homology_dimensions = sorted(self.homology_dimensions)
+        self._max_homology_dimension = self._homology_dimensions[-1]
+        return self
+
+    def transform(self, X, y=None):
+        """For each sample in `X`, compute the ordinary persistence diagram
+        and the Sq^k Steenrod barcode.
+
+        Parameters
+        ----------
+        X : ndarray, list of length n_samples, or list of \
+                :class:`gudhi.SimplexTree`
+            Input data in the same format as passed to :meth:`fit`.
+
+        y : None
+            There is no need for a target in a transformer, yet the
+            pipeline API requires this parameter.
+
+        Returns
+        -------
+        Xt_ordinary : ndarray of shape (n_samples, n_features_ord, 3)
+            Ordinary :math:`\\mathbb{F}_2` cohomology persistence diagrams.
+            Each triple ``[b, d, q]`` encodes a bar born at ``b``, dying
+            at ``d``, in cohomological degree ``q``. Padding triples have
+            ``b == d``.
+
+        Xt_steenrod : ndarray of shape (n_samples, n_features_sq, 3)
+            :math:`\\mathrm{Sq}^k` Steenrod barcodes in the same format.
+            A bar in degree ``q`` records the image of
+            :math:`\\mathrm{Sq}^k : H^q \\to H^{q+k}`.
+
+        """
+        check_is_fitted(self)
+        if not self._is_simplex_tree:
+            X = check_point_clouds(X, accept_sparse=False,
+                                   distance_matrices=self._is_precomputed)
+
+        results = Parallel(n_jobs=self.n_jobs)(
+            delayed(self._compute)(x) for x in X)
+
+        ordinary_list = [r[0] for r in results]
+        steenrod_list = [r[1] for r in results]
+
+        Xt_ordinary = _postprocess_diagrams(
+            ordinary_list, "gudhi", self._homology_dimensions,
+            self.infinity_values_, self.reduced_homology
+            )
+        Xt_steenrod = _postprocess_diagrams(
+            steenrod_list, "gudhi", self._homology_dimensions,
+            self.infinity_values_, self.reduced_homology
+            )
+        return Xt_ordinary, Xt_steenrod
+
+    @staticmethod
+    def plot(Xt, sample=0, homology_dimensions=None, plotly_params=None):
+        """Plot the ordinary persistence diagram for one sample.
+
+        Parameters
+        ----------
+        Xt : tuple of two ndarrays
+            Output of :meth:`transform`. The first array (ordinary
+            diagram) is plotted; pass ``Xt[1]`` to plot the Steenrod
+            barcode instead.
+
+        sample : int, optional, default: ``0``
+            Index of the sample to plot.
+
+        homology_dimensions : list, tuple or None, optional, default: ``None``
+            Dimensions to include. ``None`` plots all present dimensions.
+
+        plotly_params : dict or None, optional, default: ``None``
+            Custom parameters for the plotly figure (``"traces"`` and
+            ``"layout"`` keys accepted).
+
+        Returns
+        -------
+        fig : :class:`plotly.graph_objects.Figure`
+
+        """
+        return plot_diagram(
+            Xt[0][sample], homology_dimensions=homology_dimensions,
+            plotly_params=plotly_params
+            )
+
+
 @adapt_fit_transform_docs
 class FlagserPersistence(BaseEstimator, TransformerMixin, PlotterMixin):
     """:ref:`Persistence diagrams <persistence_diagram>` resulting from

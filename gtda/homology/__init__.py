@@ -4,7 +4,7 @@ persistence diagrams."""
 
 from .simplicial import VietorisRipsPersistence, WeightedRipsPersistence, \
     SparseRipsPersistence, WeakAlphaPersistence, EuclideanCechPersistence, \
-    FlagserPersistence
+    SteenrodPersistence, FlagserPersistence
 from .cubical import CubicalPersistence
 
 __all__ = [
@@ -13,6 +13,7 @@ __all__ = [
     'SparseRipsPersistence',
     'WeakAlphaPersistence',
     'EuclideanCechPersistence',
+    'SteenrodPersistence',
     'FlagserPersistence',
     'CubicalPersistence',
     ]
