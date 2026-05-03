@@ -29,6 +29,16 @@ Directed simplicial homology
 
    homology.FlagserPersistence
 
+Steenrod cohomology
+-------------------
+.. currentmodule:: gtda
+
+.. autosummary::
+   :toctree: generated/homology/
+   :template: class.rst
+
+   homology.SteenrodPersistence
+
 Cubical homology
 ----------------
 .. currentmodule:: gtda
