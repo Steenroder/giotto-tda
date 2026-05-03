@@ -63,6 +63,20 @@ else:
 
 autodoc_default_options = {'members': True, 'inherited-members': True}
 
+autodoc_mock_imports = [
+    'gph', 'pyflagser',
+    'gtda.externals.modules.gtda_bottleneck',
+    'gtda.externals.modules.gtda_wasserstein',
+    'gtda.externals.modules.gtda_cubical_complex',
+    'gtda.externals.modules.gtda_periodic_cubical_complex',
+    'gtda.externals.modules.gtda_persistent_cohomology',
+    'gtda.externals.modules.gtda_simplex_tree',
+    'gtda.externals.modules.gtda_sparse_rips_complex',
+    'gtda.externals.modules.gtda_strong_witness_complex',
+    'gtda.externals.modules.gtda_witness_complex',
+    'gtda.externals.modules.gtda_cech_complex',
+]
+
 # Add any paths that contain templates here, relative to this directory.
 templates_path = ['templates/']
 

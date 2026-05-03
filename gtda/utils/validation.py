@@ -15,7 +15,15 @@ def _check_array_mod(X, **kwargs):
     """Modified version of :func:`sklearn.utils.validation.check_array. When
     keyword parameter `force_all_finite` is set to False, NaNs are not
     accepted but infinity is."""
-    if not kwargs.get('force_all_finite', True):
+    # sklearn >= 1.6 renamed force_all_finite to ensure_all_finite and
+    # removed the old name in 1.8. Translate on the fly.
+    import inspect as _inspect
+    _ca_params = _inspect.signature(check_array).parameters
+    if 'force_all_finite' in kwargs and 'force_all_finite' not in _ca_params:
+        kwargs['ensure_all_finite'] = kwargs.pop('force_all_finite')
+    finite_key = 'ensure_all_finite' if 'ensure_all_finite' in kwargs \
+        else 'force_all_finite'
+    if not kwargs.get(finite_key, True):
         Xnew = check_array(X, **kwargs)
         if np.isnan(Xnew if not issparse(Xnew) else Xnew.data).any():
             raise ValueError("Input contains NaNs. Only finite values and "
