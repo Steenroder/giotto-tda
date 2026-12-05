@@ -1963,10 +1963,10 @@ class SteenrodPersistence(BaseEstimator, TransformerMixin):
         # warning ignores essentials in those higher dims.
         #
         # Nested-parallelism guard: when joblib is parallelising over samples
-        # (self.n_jobs not in {None, 1}), force gudhi/OpenMP to use a single
-        # thread per sample.  Otherwise both layers would each try to use all
-        # cores and oversubscribe.  In the single-sample / no-joblib case we
-        # let gudhi use its default (-1, all cores).
+        # (self.n_jobs not in {None, 1}), force gudhi to use a single thread
+        # per sample.  Otherwise both layers would each try to use all cores
+        # and oversubscribe.  In the single-sample / no-joblib case we let
+        # gudhi use the TBB scheduler default.
         gudhi_n_jobs = 1 if self.n_jobs not in (None, 1) else -1
         ordinary, steenrod = st.compute_steenrod_barcodes(
             k=self.k, absolute=self.absolute,
@@ -1974,34 +1974,30 @@ class SteenrodPersistence(BaseEstimator, TransformerMixin):
             n_jobs=gudhi_n_jobs,
             )
 
+        pos_inf = float("inf")
+
         def _to_gudhi_fmt(barcode):
-            # When self.absolute is True, gudhi already returned display-style
-            # ``(birth, death)`` pairs with ``+inf`` essentials and we can
-            # forward them directly.  When self.absolute is False, gudhi
-            # returned raw relative ``(death, birth)`` pairs with ``-inf``
-            # essentials (the convention of the base ``python/steenroder`` and
-            # Lupo, Medina-Mardones, Tauzin 2022 §2.4); we have to translate
-            # to giotto's display convention here, because
-            # ``_postprocess_diagrams`` drops rows with ``col0 >= col1``.
+            # gudhi >= 3.13 returns each barcode as a pair
+            # ``(finites_per_dim, infinites_per_dim)``:
+            #   * finites[d] -- (n, 2) numpy array, rows (slot0, slot1) with
+            #     slot0 < slot1.  In relative mode (LMT 2022 §2.4) the slots
+            #     encode ``(death=a_p, birth=a_{q+1})``; in absolute mode they
+            #     encode ``(birth, death)``.  Either way the rows are in
+            #     (lower, higher) order, which is exactly the
+            #     ``birth < death`` ordering ``_postprocess_diagrams``
+            #     expects.  Forward as-is.
+            #   * infinites[d] -- (n,) numpy array of birth values for
+            #     essential bars (death is implicit +inf).  Materialise as
+            #     ``(birth, +inf)`` rows.  ``+inf`` is replaced by
+            #     ``self.infinity_values_`` downstream.
+            finites_per_dim, infinites_per_dim = barcode
             result = []
-            if self.absolute:
-                for d, bars in enumerate(barcode):
-                    for birth, death in bars:
-                        result.append((d, (birth, death)))
-            else:
-                neg_inf = -float("inf")
-                pos_inf = float("inf")
-                for d, bars in enumerate(barcode):
-                    for slot0, slot1 in bars:
-                        if slot0 == neg_inf:
-                            # essential: (-inf, birth) → (birth, +inf)
-                            result.append((d, (slot1, pos_inf)))
-                        else:
-                            # finite: (death, birth) with death < birth
-                            # → display (birth=slot0, death=slot1) is already
-                            # in (lower, higher) order; the *meaning* of the
-                            # slots flips but not their values.
-                            result.append((d, (slot0, slot1)))
+            for d, fin in enumerate(finites_per_dim):
+                for row in fin:
+                    result.append((d, (float(row[0]), float(row[1]))))
+            for d, inf in enumerate(infinites_per_dim):
+                for birth in inf:
+                    result.append((d, (float(birth), pos_inf)))
             return result
 
         return _to_gudhi_fmt(ordinary), _to_gudhi_fmt(steenrod)

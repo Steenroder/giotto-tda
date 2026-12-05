@@ -24,6 +24,16 @@ Mapper quickstart
 
 The Mapper algorithm was introduced in v0.1.5, and allows you to visualize complex, high-dimensional data in a simple way as a graph to reveal structural insights. This tutorial covers some of the main functionalities of the ``gtda.mapper`` module.
 
+Steenrod quickstart
+-------------------
+
+This tutorial introduces the ``SteenrodPersistence`` transformer and shows how Steenrod barcodes distinguish spaces with identical ordinary Betti numbers, including ``RP^2`` versus ``S^1`` wedge ``S^2`` and ``CP^2`` versus ``S^2`` wedge ``S^4``.
+
+Steenrod examples
+-----------------
+
+The Steenrod example notebooks apply Sq\ :sup:`1` and Sq\ :sup:`2` barcodes to projective-space models, a flat Klein bottle sample, and the cyclo-octane conformation data set.
+
 Can there be non trivial H\ :sub:`2` in 2 dimensions?
 -----------------------------------------------------
 

@@ -14,6 +14,13 @@ This page contains examples of use of ``giotto-tda``.
    local_hom_NLP_disambiguation
    voids_on_the_plane
 
+Steenrod examples
+-----------------
+
+* :download:`Projective spaces <../../examples/steenrod_projective_spaces.ipynb>`
+* :download:`Flat Klein bottle <../../examples/steenrod_flat_klein.ipynb>`
+* :download:`Cyclo-octane <../../examples/steenrod_cyclo-octane.ipynb>`
+
 ..
    include:: lorenz_attractor.rst
    :end-before: Import libraries

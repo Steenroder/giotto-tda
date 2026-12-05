@@ -16,6 +16,11 @@ by Lewis Tunstall provides a friendly introduction to the philosophy of ``giotto
    persistent_homology_graphs
    local_homology
 
+Steenrod tutorials
+------------------
+
+* :download:`Steenrod quickstart <../../examples/steenrod_quickstart.ipynb>`
+
 ..
    include:: vietoris_rips_quickstart.rst
    :end-before: Import libraries

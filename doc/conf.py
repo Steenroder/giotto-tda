@@ -64,7 +64,7 @@ else:
 autodoc_default_options = {'members': True, 'inherited-members': True}
 
 autodoc_mock_imports = [
-    'gph', 'pyflagser',
+    'gph', 'pyflagser', 'igraph', 'ipywidgets', 'IPython',
     'gtda.externals.modules.gtda_bottleneck',
     'gtda.externals.modules.gtda_wasserstein',
     'gtda.externals.modules.gtda_cubical_complex',
