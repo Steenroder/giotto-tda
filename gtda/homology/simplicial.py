@@ -1766,6 +1766,61 @@ class FlagserPersistence(BaseEstimator, TransformerMixin, PlotterMixin):
             )
 
 
+def _steenroder_barcodes(simplex_tree, k, absolute, max_dim, n_jobs):
+    """Barcodes from the standalone ``steenroder`` package."""
+    import steenroder
+    return steenroder.barcodes(k, simplex_tree, absolute=absolute,
+                               max_dim=max_dim, n_jobs=n_jobs)
+
+
+def _gudhi_barcodes(simplex_tree, k, absolute, max_dim, n_jobs):
+    """Barcodes from ``gudhi.SimplexTree.compute_steenrod_barcodes``."""
+    return simplex_tree.compute_steenrod_barcodes(
+        k=k, absolute=absolute, max_dim=max_dim, n_jobs=n_jobs)
+
+
+# Providers of Steenrod barcodes, in order of preference.  Each entry is
+# (name, function, method a simplex tree must have for that provider).  The
+# two are built from the same C++ code and return identical results in the
+# same format.
+_STEENROD_PROVIDERS = (
+    ("steenroder", _steenroder_barcodes, "get_filtration"),
+    ("gudhi", _gudhi_barcodes, "compute_steenrod_barcodes"),
+    )
+
+
+def _available_steenrod_providers():
+    """Names of the providers that can be used, in order of preference."""
+    available = []
+    try:
+        import steenroder  # noqa: F401
+        available.append("steenroder")
+    except ImportError:
+        pass
+    try:
+        from gudhi import SimplexTree
+        if hasattr(SimplexTree, "compute_steenrod_barcodes"):
+            available.append("gudhi")
+    except ImportError:
+        pass
+    return available
+
+
+def _resolve_steenrod_provider():
+    """Name of the provider to use: the ``steenroder`` package if it is
+    installed, otherwise GUDHI if its ``SimplexTree`` has
+    ``compute_steenrod_barcodes``."""
+    available = _available_steenrod_providers()
+    if not available:
+        raise ImportError(
+            "SteenrodPersistence requires the steenroder package; install it "
+            "with `pip install steenroder`. (A GUDHI whose SimplexTree has "
+            "compute_steenrod_barcodes is used instead when steenroder is "
+            "not installed; the installed GUDHI, if any, does not have it.)"
+            )
+    return available[0]
+
+
 class SteenrodPersistence(BaseEstimator, TransformerMixin):
     """:ref:`Persistence diagrams <persistence_diagram>` and Sq^k
     :ref:`Steenrod barcodes <steenrod_persistence>` from Vietoris–Rips
@@ -1841,8 +1896,8 @@ class SteenrodPersistence(BaseEstimator, TransformerMixin):
         in absolute convention — a bar at degree ``q`` records the image of
         :math:`\\mathrm{Sq}^k : H^{q-k} \\to H^q`.
 
-        - ``False`` (default, *relative convention*): the underlying gudhi
-          call returns raw relative-cohomology bars
+        - ``False`` (default, *relative convention*): the underlying
+          computation returns relative-cohomology bars
           ``(death_value, birth_value)`` with ``death < birth`` for finite
           bars and ``death = -inf`` for essential bars (the convention of
           the base ``python/steenroder`` package and Lupo, Medina-Mardones,
@@ -1865,7 +1920,7 @@ class SteenrodPersistence(BaseEstimator, TransformerMixin):
         which filters out rows with ``birth >= death``.  When
         ``absolute=False`` the **degree index** still follows the relative
         convention (finite bars one degree higher than absolute image
-        degree), but the pair is translated from raw relative
+        degree), but the pair is translated from relative
         ``(death, birth)`` / ``(-inf, birth)`` to display
         ``(birth, death)`` / ``(birth, +inf)`` here in the transformer.
 
@@ -1878,17 +1933,31 @@ class SteenrodPersistence(BaseEstimator, TransformerMixin):
     infinity_values_ : float
         Effective death value for essential bars. Set in :meth:`fit`.
 
+    provider_ : str
+        Library that computes the barcodes, ``"steenroder"`` or
+        ``"gudhi"``. Set in :meth:`fit`; see the Notes.
+
     See also
     --------
     VietorisRipsPersistence, SparseRipsPersistence, EuclideanCechPersistence
 
     Notes
     -----
-    `GUDHI <https://gudhi.inria.fr/>`_ is used as the backend. The
-    method :meth:`gudhi.SimplexTree.compute_steenrod_barcodes` implements
-    the algorithm of Lupo, Medina-Mardones and Tauzin (J. Appl. Comput.
-    Topol., 2022) using the cup-i formulas of Medina-Mardones (Comput.
-    Geom., 2023). Requires ``gudhi >= 3.13.0``.
+    The barcodes are computed by the first of the following that is
+    available:
+
+    1. the `steenroder <https://pypi.org/project/steenroder/>`_ package
+       (``pip install steenroder``), through ``steenroder.barcodes``;
+    2. :meth:`gudhi.SimplexTree.compute_steenrod_barcodes`, if the installed
+       `GUDHI <https://gudhi.inria.fr/>`_ has that method.
+
+    If neither is available, :meth:`fit` raises an :class:`ImportError`.
+    Both are built from the same C++ code, which implements the algorithm
+    of Lupo, Medina-Mardones and Tauzin (J. Appl. Comput. Topol., 2022)
+    using the cup-i formulas of Medina-Mardones (Comput. Geom., 2023), and
+    they return identical results. In every case GUDHI builds the
+    Vietoris–Rips complexes of point clouds and distance matrices, and any
+    GUDHI release can be used for that.
 
     Both output arrays are in the standard giotto-tda diagram format and
     can be plotted directly with :func:`~gtda.plotting.plot_diagram`::
@@ -1956,28 +2025,32 @@ class SteenrodPersistence(BaseEstimator, TransformerMixin):
                 max_dimension=self._max_homology_dimension + 1
                 )
 
-        # Cap the gudhi computation at the highest dimension the user asked
-        # for in homology_dimensions.  Higher-dim simplices remain in the
+        # Cap the computation at the highest dimension the user asked for
+        # in homology_dimensions.  Higher-dim simplices remain in the
         # complex (so that classes at max_dim can be killed correctly), but
         # no bars above max_dim are returned, and the duality-condition
         # warning ignores essentials in those higher dims.
         #
         # Nested-parallelism guard: when joblib is parallelising over samples
-        # (self.n_jobs not in {None, 1}), force gudhi to use a single thread
-        # per sample.  Otherwise both layers would each try to use all cores
-        # and oversubscribe.  In the single-sample / no-joblib case we let
-        # gudhi use the TBB scheduler default.
-        gudhi_n_jobs = 1 if self.n_jobs not in (None, 1) else -1
-        ordinary, steenrod = st.compute_steenrod_barcodes(
-            k=self.k, absolute=self.absolute,
-            max_dim=self._max_homology_dimension,
-            n_jobs=gudhi_n_jobs,
+        # (self.n_jobs not in {None, 1}), ask the provider for a single
+        # thread per sample.  Otherwise both layers would each try to use all
+        # cores and oversubscribe.  In the single-sample / no-joblib case the
+        # provider's default applies.  This matters only for a provider built
+        # with TBB: the steenroder wheels are serial and ignore the value, as
+        # does a GUDHI built without TBB.
+        provider_n_jobs = 1 if self.n_jobs not in (None, 1) else -1
+        compute_barcodes = next(function
+                                for name, function, _ in _STEENROD_PROVIDERS
+                                if name == self.provider_)
+        ordinary, steenrod = compute_barcodes(
+            st, self.k, self.absolute, self._max_homology_dimension,
+            provider_n_jobs,
             )
 
         pos_inf = float("inf")
 
         def _to_gudhi_fmt(barcode):
-            # gudhi >= 3.13 returns each barcode as a pair
+            # Both providers return each barcode as a pair
             # ``(finites_per_dim, infinites_per_dim)``:
             #   * finites[d] -- (n, 2) numpy array, rows (slot0, slot1) with
             #     slot0 < slot1.  In relative mode (LMT 2022 §2.4) the slots
@@ -2033,12 +2106,18 @@ class SteenrodPersistence(BaseEstimator, TransformerMixin):
         self._is_simplex_tree = self.metric == "precomputed_simplex_tree"
         self._is_precomputed = self.metric == "precomputed"
 
+        # Raises ImportError when no provider is available.
+        self.provider_ = _resolve_steenrod_provider()
+
         if not self._is_simplex_tree:
             check_point_clouds(X, accept_sparse=False,
                                distance_matrices=self._is_precomputed)
         else:
             # Validate that X is iterable and each element looks like a
-            # gudhi.SimplexTree with the Steenrod method available.
+            # gudhi.SimplexTree that the provider can read.
+            required = next(method
+                            for name, _, method in _STEENROD_PROVIDERS
+                            if name == self.provider_)
             try:
                 samples = list(X)
             except TypeError:
@@ -2051,12 +2130,12 @@ class SteenrodPersistence(BaseEstimator, TransformerMixin):
                     "X is empty; expected at least one gudhi.SimplexTree."
                 )
             for i, sample in enumerate(samples):
-                if not hasattr(sample, "compute_steenrod_barcodes"):
+                if not hasattr(sample, required):
                     raise TypeError(
-                        f"X[{i}] does not support compute_steenrod_barcodes. "
-                        f"Expected a gudhi.SimplexTree from a gudhi build with "
-                        f"the Steenrod_persistence module enabled (gudhi "
-                        f">= 3.13.0); got {type(sample).__name__}."
+                        f"X[{i}] has no method {required}, which the "
+                        f"'{self.provider_}' provider of Steenrod barcodes "
+                        f"needs. Expected a gudhi.SimplexTree; got "
+                        f"{type(sample).__name__}."
                     )
 
         if self.infinity_values is not None:

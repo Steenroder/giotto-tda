@@ -16,20 +16,31 @@ import pytest
 from scipy.spatial.distance import pdist, squareform
 from sklearn.exceptions import NotFittedError
 
+from gtda.homology import simplicial
 from gtda.homology.simplicial import SteenrodPersistence
 
 # ---------------------------------------------------------------------------
-# Module-level skip guard: requires our custom gudhi build (>= 3.13.0) with
-# compute_steenrod_barcodes. Run with:
-#   PYTHONPATH=/Users/laptop/Documents/code/steenroder/gudhi-devel/build/src/python \
-#   python3.14 -m pytest gtda/homology/tests/test_steenrod.py -v
+# Module-level skip guard.  GUDHI (any release) builds the simplex trees and
+# the Rips complexes; the barcodes come from a *provider*: the ``steenroder``
+# package, or a GUDHI whose SimplexTree has ``compute_steenrod_barcodes``.
+# Every test below runs once per available provider.
 # ---------------------------------------------------------------------------
 gudhi = pytest.importorskip("gudhi", reason="gudhi not installed")
-if not hasattr(gudhi.SimplexTree(), "compute_steenrod_barcodes"):
+PROVIDERS = simplicial._available_steenrod_providers()
+if not PROVIDERS:
     pytest.skip(
-        "gudhi >= 3.13.0 with compute_steenrod_barcodes required",
+        "no provider of Steenrod barcodes: install steenroder, or a GUDHI "
+        "with SimplexTree.compute_steenrod_barcodes",
         allow_module_level=True,
     )
+
+
+@pytest.fixture(autouse=True, params=PROVIDERS)
+def provider(request, monkeypatch):
+    """Make SteenrodPersistence use one given provider."""
+    monkeypatch.setattr(simplicial, "_resolve_steenrod_provider",
+                        lambda: request.param)
+    return request.param
 
 
 # ---------------------------------------------------------------------------
@@ -321,8 +332,11 @@ class TestSklearnAPI:
         """fit() with metric='precomputed_simplex_tree' must reject non-tree
         inputs with a clear error."""
         sp = SteenrodPersistence(k=1, metric="precomputed_simplex_tree")
-        # A list of strings — definitely not SimplexTree objects.
-        with pytest.raises(TypeError, match="compute_steenrod_barcodes"):
+        # A list of strings — definitely not SimplexTree objects.  The
+        # message names the method the provider in use needs.
+        with pytest.raises(
+                TypeError,
+                match="get_filtration|compute_steenrod_barcodes"):
             sp.fit(["not a tree"])
         # Empty input.
         with pytest.raises(ValueError, match="empty"):
@@ -361,3 +375,123 @@ class TestSklearnAPI:
         # dim 0 absent in sub; all dim values in sub are in {1.0, 2.0}
         dims_sub = np.unique(Xt_sub[0, :, 2])
         assert 0.0 not in dims_sub
+
+
+# ---------------------------------------------------------------------------
+# Group 6: Providers
+# ---------------------------------------------------------------------------
+
+def _cone_rp2_simplex_tree():
+    """Cone on RP², the base at value 0 and the cone at value 1: the classes
+    of RP² become finite bars, among them a finite Sq^1 bar."""
+    st = _rp2_simplex_tree()
+    base = [simplex for simplex, _ in st.get_filtration()]
+    st.insert([7], filtration=1.0)
+    for simplex in base:
+        st.insert(simplex + [7], filtration=1.0)
+    return st
+
+
+def _run_with(monkeypatch, name, **kwargs):
+    monkeypatch.setattr(simplicial, "_resolve_steenrod_provider",
+                        lambda: name)
+    params = dict(k=1, homology_dimensions=(0, 1, 2, 3),
+                  infinity_values=5.0)
+    params.update(kwargs)
+    X = params.pop("X")
+    sp = SteenrodPersistence(**params).fit(X)
+    assert sp.provider_ == name
+    return sp.transform(X)
+
+
+class TestProviders:
+    def test_provider_attribute(self, provider):
+        st = _rp2_simplex_tree()
+        sp = SteenrodPersistence(metric="precomputed_simplex_tree").fit([st])
+        assert sp.provider_ == provider
+
+    @pytest.mark.parametrize("k", [0, 1, 2])
+    @pytest.mark.parametrize("absolute", [False, True])
+    def test_providers_agree_on_simplex_trees(self, monkeypatch, k, absolute):
+        """All available providers return identical diagrams."""
+        if len(PROVIDERS) < 2:
+            pytest.skip("a single provider is available")
+        import warnings
+        results = []
+        for name in PROVIDERS:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                results.append(_run_with(
+                    monkeypatch, name, k=k, absolute=absolute,
+                    metric="precomputed_simplex_tree",
+                    X=[_rp2_simplex_tree(), _cone_rp2_simplex_tree()]))
+        for other in results[1:]:
+            np.testing.assert_array_equal(results[0][0], other[0])
+            np.testing.assert_array_equal(results[0][1], other[1])
+        # The comparison includes genuine Steenrod bars for k = 1.
+        if k == 1:
+            Xt_sq = results[0][1]
+            assert np.any(Xt_sq[:, :, 0] != Xt_sq[:, :, 1])
+
+    @pytest.mark.parametrize("metric", ["euclidean", "precomputed"])
+    def test_providers_agree_on_rips(self, monkeypatch, metric):
+        if len(PROVIDERS) < 2:
+            pytest.skip("a single provider is available")
+        X = (_circle_point_cloud() if metric == "euclidean"
+             else _circle_distance_matrix())
+        results = [_run_with(monkeypatch, name, metric=metric,
+                             homology_dimensions=(0, 1, 2),
+                             max_edge_length=3.0, infinity_values=None, X=X)
+                   for name in PROVIDERS]
+        for other in results[1:]:
+            np.testing.assert_array_equal(results[0][0], other[0])
+            np.testing.assert_array_equal(results[0][1], other[1])
+
+    def test_absolute_warning_from_every_provider(self, provider):
+        """RP² has essential classes in degrees 1 and 2, so the absolute
+        convention is not guaranteed and a UserWarning must be emitted."""
+        st = _rp2_simplex_tree()
+        sp = SteenrodPersistence(k=1, absolute=True,
+                                 metric="precomputed_simplex_tree",
+                                 infinity_values=1.0)
+        with pytest.warns(UserWarning):
+            sp.fit([st]).transform([st])
+
+
+class TestProviderResolution:
+    """These tests replace the detection of providers, so they undo the
+    autouse fixture first."""
+
+    @pytest.fixture(autouse=True)
+    def real_resolution(self, monkeypatch, provider):
+        monkeypatch.undo()
+
+    def test_order_of_preference(self, monkeypatch):
+        monkeypatch.setattr(simplicial, "_available_steenrod_providers",
+                            lambda: ["steenroder", "gudhi"])
+        assert simplicial._resolve_steenrod_provider() == "steenroder"
+        monkeypatch.setattr(simplicial, "_available_steenrod_providers",
+                            lambda: ["gudhi"])
+        assert simplicial._resolve_steenrod_provider() == "gudhi"
+
+    def test_steenroder_preferred_when_installed(self):
+        available = simplicial._available_steenrod_providers()
+        if "steenroder" not in available:
+            pytest.skip("steenroder is not installed")
+        assert available[0] == "steenroder"
+        assert simplicial._resolve_steenrod_provider() == "steenroder"
+
+    def test_no_provider_raises_import_error(self, monkeypatch):
+        monkeypatch.setattr(simplicial, "_available_steenrod_providers",
+                            lambda: [])
+        sp = SteenrodPersistence(metric="precomputed_simplex_tree")
+        with pytest.raises(ImportError, match="pip install steenroder"):
+            sp.fit([_rp2_simplex_tree()])
+
+    def test_detection_without_steenroder(self, monkeypatch):
+        """With steenroder not importable, GUDHI is used if it has the
+        method, and nothing is available otherwise."""
+        monkeypatch.setitem(sys.modules, "steenroder", None)
+        has_method = hasattr(gudhi.SimplexTree, "compute_steenrod_barcodes")
+        assert simplicial._available_steenrod_providers() == (
+            ["gudhi"] if has_method else [])
